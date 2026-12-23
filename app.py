@@ -22,7 +22,24 @@ import streamlit as st
 from streamlit.components.v1 import html as legacy_html
 
 from modules import ai, auth, db, music, websearch
+from modules import config as _config_mod
+from modules import player_template as _player_template_mod
 from modules.config import APP_TITLE, LOGO_PATH, ai_config, smtp_config
+
+# Streamlit Cloud 在仓库更新后可能只重跑 app.py 而不重启进程，
+# 导致 sys.modules 中残留旧版模块（例如缺少新函数而报 AttributeError）。
+# 检测到模块版本不匹配时原地 reload，自愈而不需要手动重启应用。
+if (
+    not hasattr(music, "ensure_builtin_songs")
+    or not hasattr(db, "update_song_meta")
+    or not hasattr(ai, "suggest_search_query")
+    or not hasattr(_config_mod, "BUILTIN_DIR")
+    or "listDrawer" not in getattr(_player_template_mod, "PLAYER_TEMPLATE", "")
+):
+    import importlib
+
+    for _name in ("config", "db", "ai", "player_template", "music", "websearch"):
+        importlib.reload(importlib.import_module(f"modules.{_name}"))
 
 st.set_page_config(
     page_title=APP_TITLE,
