@@ -53,7 +53,11 @@ def request_login_code(email: str) -> dict:
             "demo_code": code,
         }
     # SMTP 已配置但发送失败
-    return {"ok": False, "message": info}
+    return {
+        "ok": False,
+        "message": f"{info}。请检查 Secrets 中的 SMTP_USER / SMTP_PASSWORD（邮箱授权码）是否正确；"
+        "若暂时不想配置邮箱，将 SMTP_ 开头的配置项注释或删除即可回到演示模式",
+    }
 
 
 def verify_login_code(email: str, code: str, nickname: str = "") -> dict:
