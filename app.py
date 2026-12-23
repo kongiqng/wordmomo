@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import base64
 import random
 import time
 from html import escape
@@ -21,7 +22,7 @@ from urllib.parse import quote
 import streamlit as st
 from streamlit.components.v1 import html as legacy_html
 
-from modules import ai, auth, db, music, voice, websearch
+from modules import ai, auth, db, music, speech, voice, websearch
 from modules import config as _config_mod
 from modules import player_template as _player_template_mod
 from modules.config import APP_TITLE, LOGO_PATH, ai_config, smtp_config
@@ -33,13 +34,18 @@ if (
     not hasattr(music, "ensure_builtin_songs")
     or not hasattr(db, "update_song_meta")
     or not hasattr(db, "update_voice_reply")
+    or not hasattr(db, "update_voice_pref")
+    or not hasattr(db, "update_voice_clone")
     or not hasattr(ai, "suggest_search_query")
     or not hasattr(_config_mod, "BUILTIN_DIR")
+    or not hasattr(voice, "build_mic_html")
+    or not hasattr(voice, "build_audio_reply_html")
+    or not hasattr(speech, "clone_voice")
     or "listDrawer" not in getattr(_player_template_mod, "PLAYER_TEMPLATE", "")
 ):
     import importlib
 
-    for _name in ("config", "db", "ai", "player_template", "music", "websearch", "voice"):
+    for _name in ("config", "db", "ai", "player_template", "music", "websearch", "voice", "speech"):
         importlib.reload(importlib.import_module(f"modules.{_name}"))
 
 st.set_page_config(
@@ -440,6 +446,95 @@ def render_sidebar(user: dict, settings: dict, scene_key: str) -> None:
             db.update_voice_reply(user["id"], voice_on)
             st.toast("🔊 已开启 AI 人声回复" if voice_on else "🔇 已关闭 AI 人声回复")
 
+        if voice_on:
+            db_voice = settings.get("voice_name") or "auto"
+            try:
+                db_rate = float(settings.get("voice_rate") or 1.0)
+            except (TypeError, ValueError):
+                db_rate = 1.0
+            db_rate = min(1.5, max(0.7, db_rate))
+            # 创建 / 删除「我的音色」后由程序指定下一轮选中的音色（在控件创建前写入 session_state）
+            pending_voice = st.session_state.pop("pending_voice_select", None)
+            if pending_voice in voice.VOICE_OPTIONS:
+                init_voice = pending_voice
+            else:
+                init_voice = st.session_state.get("voice_name") or db_voice
+            st.session_state["voice_name"] = voice.normalize_voice_key(init_voice)
+            try:
+                init_rate = float(st.session_state.get("voice_rate") or db_rate)
+            except (TypeError, ValueError):
+                init_rate = db_rate
+            st.session_state["voice_rate"] = min(1.5, max(0.7, init_rate))
+
+            voice_keys = list(voice.VOICE_OPTIONS.keys())
+            picked_voice = st.selectbox(
+                "🗣 声音偏好",
+                options=voice_keys,
+                format_func=lambda k: voice.VOICE_OPTIONS[k],
+                key="voice_name",
+                help="浏览器内置音色免费；「我的音色」用你录音克隆的声音朗读 AI 回复（需先在下方创建）",
+            )
+            picked_rate = st.slider(
+                "⏩ 语速",
+                min_value=0.7,
+                max_value=1.5,
+                step=0.1,
+                key="voice_rate",
+            )
+            clone_uri = (settings.get("voice_clone_uri") or "").strip()
+            if picked_voice == "cloned" and not clone_uri:
+                st.caption(
+                    "⚠️ 还没有创建「我的音色」：在下方录音创建；未创建前会先用默认中文语音朗读"
+                )
+            if picked_voice != db_voice or abs(float(picked_rate) - db_rate) > 1e-6:
+                db.update_voice_pref(user["id"], picked_voice, picked_rate)
+
+            with st.expander("🎙 我的音色 · 录音克隆", expanded=not clone_uri):
+                st.caption(
+                    "录一段 8~10 秒（不超过 30 秒）清晰、背景安静的声音，照着朗读稿念，"
+                    "即可复刻「你的音色」让 AI 用这个声音说话（硅基流动 CosyVoice2，按量计费）"
+                )
+                if clone_uri:
+                    st.success(f"🎙 当前音色：{settings.get('voice_clone_name') or '我的音色'}")
+                st.text_input(
+                    "🔑 硅基流动 API Key（已在 Secrets / 环境变量配置可留空）",
+                    type="password",
+                    key="sf_api_key",
+                    placeholder="pk-... 或 sk-...",
+                    help="仅保存在当前浏览器会话中，不写入数据库或磁盘；长期使用请配置 SILICONFLOW_API_KEY",
+                )
+                st.markdown(f"**📖 朗读稿**：{speech.CLONE_READ_TEXT}")
+                rec = st.audio_input("🎤 点击麦克风录制（照着朗读稿念）", key="clone_rec")
+                if st.button(
+                    "✨ 创建我的音色",
+                    type="primary",
+                    use_container_width=True,
+                    disabled=not (rec is not None and speech.is_configured()),
+                ):
+                    with st.spinner("正在上传录音并复刻音色（约 5~15 秒）…"):
+                        res = speech.clone_voice(
+                            rec.getvalue(),
+                            getattr(rec, "name", "") or "voice.wav",
+                            speech.CLONE_READ_TEXT,
+                            custom_name=f"wm{user['id']}{int(time.time()) % 100000}",
+                        )
+                    if res["ok"]:
+                        db.update_voice_clone(user["id"], res["uri"], "我的音色")
+                        db.update_voice_pref(user["id"], "cloned", db_rate)
+                        st.session_state["pending_voice_select"] = "cloned"
+                        st.toast("🎙 我的音色已创建，AI 会用你的音色说话了")
+                        st.rerun()
+                    else:
+                        st.error(res["message"])
+                if clone_uri and st.button("🗑 删除我的音色", use_container_width=True):
+                    speech.delete_voice(clone_uri)
+                    db.update_voice_clone(user["id"], "", "")
+                    if db_voice == "cloned":
+                        db.update_voice_pref(user["id"], "auto", db_rate)
+                    st.session_state["pending_voice_select"] = "auto"
+                    st.toast("🗑 已删除我的音色")
+                    st.rerun()
+
         with st.expander("🧹 对话管理", expanded=False):
             count = db.count_chat_messages(user["id"])
             st.caption(f"数据库中已保存 {count} 条你的聊天记录（按账号隔离）")
@@ -521,14 +616,44 @@ def _voice_enabled(settings: dict) -> bool:
     return bool(flag)
 
 
-def _render_voice_reply() -> None:
-    """固定位置的朗读 iframe：文本 / nonce 不变时不会重复朗读。"""
+def _current_voice_pref(settings: dict) -> tuple[str, float]:
+    """当前会话的音色偏好与语速（界面控件优先，回退数据库设置）。"""
+    vkey = st.session_state.get("voice_name") or settings.get("voice_name") or "auto"
+    vkey = voice.normalize_voice_key(vkey)
+    try:
+        vrate = float(st.session_state.get("voice_rate") or settings.get("voice_rate") or 1.0)
+    except (TypeError, ValueError):
+        vrate = 1.0
+    vrate = min(1.5, max(0.7, vrate))
+    return vkey, vrate
+
+
+def _render_voice_reply(settings: dict) -> None:
+    """固定位置的语音回复组件：克隆音色 → 音频播放条；浏览器音色 → 1px 朗读 iframe。"""
     pending = st.session_state.get("tts_pending") or {}
-    html = voice.build_voice_html(pending.get("text") or "", pending.get("nonce") or "")
+    nonce = pending.get("nonce") or ""
+    audio = pending.get("audio") or b""
+    tts_err = st.session_state.pop("tts_error", None)
+    if tts_err:
+        st.toast(tts_err, icon="⚠️")
+    if audio:
+        b64 = base64.b64encode(audio).decode("ascii")
+        html, height = voice.build_audio_reply_html(b64, nonce), 46
+    else:
+        vkey, vrate = _current_voice_pref(settings)
+        if vkey == "cloned":
+            vkey = "auto"  # 还没有克隆音频时回退到默认中文语音
+        html = voice.build_voice_html(
+            pending.get("text") or "",
+            nonce,
+            voice_key=vkey,
+            rate=vrate,
+        )
+        height = 1
     if hasattr(st, "iframe"):  # Streamlit 1.69+ 新 API
-        st.iframe(html, height=1)
+        st.iframe(html, height=height)
     else:  # 兼容旧版本
-        legacy_html(html, height=1, scrolling=False)
+        legacy_html(html, height=height, scrolling=False)
 
 
 def _stream_reply(uid: int, settings: dict, display: str, prompt: str, scene_prompt: str) -> None:
@@ -553,8 +678,19 @@ def _stream_reply(uid: int, settings: dict, display: str, prompt: str, scene_pro
                 st.error(reply)
     db.add_chat_message(uid, "assistant", reply)
     if reply and _voice_enabled(settings):
-        # 交给 render_chat 底部的常驻朗读组件去读，避免 rerun 打断语音
-        st.session_state["tts_pending"] = {"text": reply, "nonce": str(time.time_ns())}
+        # 交给 render_chat 底部的常驻语音组件去读，避免 rerun 打断语音
+        pending: dict = {"text": reply, "nonce": str(time.time_ns())}
+        vkey, vrate = _current_voice_pref(settings)
+        if vkey == "cloned":
+            uri = (settings.get("voice_clone_uri") or "").strip()
+            clean = voice.clean_speech_text(reply)
+            if uri and clean and speech.is_configured():
+                try:
+                    with st.spinner("正在用你的音色生成语音…"):
+                        pending["audio"] = speech.synthesize(clean, uri, speed=vrate)
+                except Exception as exc:  # noqa: BLE001 - 合成失败回退浏览器语音
+                    st.session_state["tts_error"] = f"克隆音色合成失败，已改用浏览器语音：{exc}"
+        st.session_state["tts_pending"] = pending
 
 
 def render_chat(user: dict, settings: dict, scene_key: str) -> None:
@@ -593,6 +729,14 @@ def render_chat(user: dict, settings: dict, scene_key: str) -> None:
             st.rerun()
 
     pending = st.session_state.pop("pending_prompt", None)
+
+    # 🎤 语音输入：浏览器语音识别 → 识别结果自动填入下方聊天输入框
+    mic_html = voice.build_mic_html()
+    if hasattr(st, "iframe"):
+        st.iframe(mic_html, height=54)
+    else:
+        legacy_html(mic_html, height=54, scrolling=False)
+
     typed = st.chat_input(f"和 {companion} 说点什么吧…")
     prompt = pending or typed
     if prompt:
@@ -600,7 +744,7 @@ def render_chat(user: dict, settings: dict, scene_key: str) -> None:
         if pending:
             # 让新消息出现在历史记录的正确位置
             st.rerun()
-    _render_voice_reply()
+    _render_voice_reply(settings)
 
 
 # ---------------------------------------------------------------------------

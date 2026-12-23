@@ -41,6 +41,10 @@ CREATE TABLE IF NOT EXISTS user_settings (
     companion_trait TEXT NOT NULL DEFAULT '温柔体贴的邻家大姐姐，善于倾听和安慰，说话温暖，偶尔可爱俏皮',
     reply_style TEXT NOT NULL DEFAULT '简短自然，每次回复不超过 80 字，多用共情和鼓励',
     voice_reply INTEGER NOT NULL DEFAULT 0,
+    voice_name TEXT NOT NULL DEFAULT '',
+    voice_rate REAL NOT NULL DEFAULT 1.0,
+    voice_clone_uri TEXT NOT NULL DEFAULT '',
+    voice_clone_name TEXT NOT NULL DEFAULT '',
     updated_at TEXT
 );
 
@@ -74,6 +78,10 @@ DEFAULT_SETTINGS = {
     "companion_trait": "温柔体贴的邻家大姐姐，善于倾听和安慰，说话温暖，偶尔可爱俏皮",
     "reply_style": "简短自然，每次回复不超过 80 字，多用共情和鼓励",
     "voice_reply": 0,
+    "voice_name": "",
+    "voice_rate": 1.0,
+    "voice_clone_uri": "",
+    "voice_clone_name": "",
 }
 
 
@@ -120,6 +128,22 @@ def init_db() -> None:
         if "voice_reply" not in setting_cols:
             conn.execute(
                 "ALTER TABLE user_settings ADD COLUMN voice_reply INTEGER NOT NULL DEFAULT 0"
+            )
+        if "voice_name" not in setting_cols:
+            conn.execute(
+                "ALTER TABLE user_settings ADD COLUMN voice_name TEXT NOT NULL DEFAULT ''"
+            )
+        if "voice_rate" not in setting_cols:
+            conn.execute(
+                "ALTER TABLE user_settings ADD COLUMN voice_rate REAL NOT NULL DEFAULT 1.0"
+            )
+        if "voice_clone_uri" not in setting_cols:
+            conn.execute(
+                "ALTER TABLE user_settings ADD COLUMN voice_clone_uri TEXT NOT NULL DEFAULT ''"
+            )
+        if "voice_clone_name" not in setting_cols:
+            conn.execute(
+                "ALTER TABLE user_settings ADD COLUMN voice_clone_name TEXT NOT NULL DEFAULT ''"
             )
 
 
@@ -270,6 +294,32 @@ def update_voice_reply(user_id: int, enabled: bool) -> None:
         conn.execute(
             "UPDATE user_settings SET voice_reply = ?, updated_at = ? WHERE user_id = ?",
             (1 if enabled else 0, utc_now(), user_id),
+        )
+
+
+def update_voice_pref(user_id: int, voice_name: str, voice_rate: float) -> None:
+    """保存 AI 人声回复的音色偏好与语速。"""
+    get_settings(user_id)  # 确保记录存在
+    try:
+        rate = float(voice_rate)
+    except (TypeError, ValueError):
+        rate = 1.0
+    rate = max(0.6, min(1.6, rate))
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE user_settings SET voice_name = ?, voice_rate = ?, updated_at = ? WHERE user_id = ?",
+            (str(voice_name or "").strip()[:32], rate, utc_now(), user_id),
+        )
+
+
+def update_voice_clone(user_id: int, uri: str, name: str = "") -> None:
+    """保存 / 清除录音克隆的「我的音色」（uri 为空表示清除）。"""
+    get_settings(user_id)  # 确保记录存在
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE user_settings SET voice_clone_uri = ?, voice_clone_name = ?, updated_at = ? "
+            "WHERE user_id = ?",
+            (str(uri or "").strip()[:200], str(name or "").strip()[:32], utc_now(), user_id),
         )
 
 
