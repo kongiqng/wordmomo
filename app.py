@@ -21,7 +21,7 @@ from urllib.parse import quote
 import streamlit as st
 from streamlit.components.v1 import html as legacy_html
 
-from modules import ai, auth, db, music, websearch
+from modules import ai, auth, db, music, voice, websearch
 from modules import config as _config_mod
 from modules import player_template as _player_template_mod
 from modules.config import APP_TITLE, LOGO_PATH, ai_config, smtp_config
@@ -32,13 +32,14 @@ from modules.config import APP_TITLE, LOGO_PATH, ai_config, smtp_config
 if (
     not hasattr(music, "ensure_builtin_songs")
     or not hasattr(db, "update_song_meta")
+    or not hasattr(db, "update_voice_reply")
     or not hasattr(ai, "suggest_search_query")
     or not hasattr(_config_mod, "BUILTIN_DIR")
     or "listDrawer" not in getattr(_player_template_mod, "PLAYER_TEMPLATE", "")
 ):
     import importlib
 
-    for _name in ("config", "db", "ai", "player_template", "music", "websearch"):
+    for _name in ("config", "db", "ai", "player_template", "music", "websearch", "voice"):
         importlib.reload(importlib.import_module(f"modules.{_name}"))
 
 st.set_page_config(
@@ -429,6 +430,16 @@ def render_sidebar(user: dict, settings: dict, scene_key: str) -> None:
                 st.toast("陪伴设置已保存")
                 st.rerun()
 
+        voice_on = st.toggle(
+            "🔊 AI 人声回复",
+            value=bool(settings.get("voice_reply", 0)),
+            key="voice_toggle",
+            help="开启后，AI 的每条新回复会自动用语音朗读出来（使用浏览器内置语音）；关闭则只显示文字",
+        )
+        if bool(settings.get("voice_reply", 0)) != bool(voice_on):
+            db.update_voice_reply(user["id"], voice_on)
+            st.toast("🔊 已开启 AI 人声回复" if voice_on else "🔇 已关闭 AI 人声回复")
+
         with st.expander("🧹 对话管理", expanded=False):
             count = db.count_chat_messages(user["id"])
             st.caption(f"数据库中已保存 {count} 条你的聊天记录（按账号隔离）")
@@ -502,6 +513,24 @@ def render_scene_radio(user: dict, songs: list[dict]) -> str:
 # AI 陪伴聊天
 # ---------------------------------------------------------------------------
 
+def _voice_enabled(settings: dict) -> bool:
+    """当前会话是否开启 AI 人声回复（以界面开关为准，回退到数据库设置）。"""
+    flag = st.session_state.get("voice_toggle")
+    if flag is None:
+        flag = settings.get("voice_reply", 0)
+    return bool(flag)
+
+
+def _render_voice_reply() -> None:
+    """固定位置的朗读 iframe：文本 / nonce 不变时不会重复朗读。"""
+    pending = st.session_state.get("tts_pending") or {}
+    html = voice.build_voice_html(pending.get("text") or "", pending.get("nonce") or "")
+    if hasattr(st, "iframe"):  # Streamlit 1.69+ 新 API
+        st.iframe(html, height=1)
+    else:  # 兼容旧版本
+        legacy_html(html, height=1, scrolling=False)
+
+
 def _stream_reply(uid: int, settings: dict, display: str, prompt: str, scene_prompt: str) -> None:
     with st.chat_message("user", avatar="🙂"):
         st.write(prompt)
@@ -523,6 +552,9 @@ def _stream_reply(uid: int, settings: dict, display: str, prompt: str, scene_pro
                 reply = f"抱歉，AI 服务暂时开小差了：{exc}"
                 st.error(reply)
     db.add_chat_message(uid, "assistant", reply)
+    if reply and _voice_enabled(settings):
+        # 交给 render_chat 底部的常驻朗读组件去读，避免 rerun 打断语音
+        st.session_state["tts_pending"] = {"text": reply, "nonce": str(time.time_ns())}
 
 
 def render_chat(user: dict, settings: dict, scene_key: str) -> None:
@@ -563,12 +595,12 @@ def render_chat(user: dict, settings: dict, scene_key: str) -> None:
     pending = st.session_state.pop("pending_prompt", None)
     typed = st.chat_input(f"和 {companion} 说点什么吧…")
     prompt = pending or typed
-    if not prompt:
-        return
-    _stream_reply(uid, settings, display, prompt, scene["prompt"])
-    if pending:
-        # 让新消息出现在历史记录的正确位置
-        st.rerun()
+    if prompt:
+        _stream_reply(uid, settings, display, prompt, scene["prompt"])
+        if pending:
+            # 让新消息出现在历史记录的正确位置
+            st.rerun()
+    _render_voice_reply()
 
 
 # ---------------------------------------------------------------------------

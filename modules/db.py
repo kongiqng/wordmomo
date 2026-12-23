@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS user_settings (
     companion_name TEXT NOT NULL DEFAULT '小暖',
     companion_trait TEXT NOT NULL DEFAULT '温柔体贴的邻家大姐姐，善于倾听和安慰，说话温暖，偶尔可爱俏皮',
     reply_style TEXT NOT NULL DEFAULT '简短自然，每次回复不超过 80 字，多用共情和鼓励',
+    voice_reply INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT
 );
 
@@ -72,6 +73,7 @@ DEFAULT_SETTINGS = {
     "companion_name": "小暖",
     "companion_trait": "温柔体贴的邻家大姐姐，善于倾听和安慰，说话温暖，偶尔可爱俏皮",
     "reply_style": "简短自然，每次回复不超过 80 字，多用共情和鼓励",
+    "voice_reply": 0,
 }
 
 
@@ -114,6 +116,11 @@ def init_db() -> None:
             conn.execute("ALTER TABLE songs ADD COLUMN mood TEXT NOT NULL DEFAULT 'chill'")
         if "accent" not in cols:
             conn.execute("ALTER TABLE songs ADD COLUMN accent TEXT NOT NULL DEFAULT '#8b5cf6'")
+        setting_cols = {r["name"] for r in conn.execute("PRAGMA table_info(user_settings)")}
+        if "voice_reply" not in setting_cols:
+            conn.execute(
+                "ALTER TABLE user_settings ADD COLUMN voice_reply INTEGER NOT NULL DEFAULT 0"
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -254,6 +261,16 @@ def get_settings(user_id: int) -> dict[str, Any]:
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM user_settings WHERE user_id = ?", (user_id,)).fetchone()
     return dict(row)
+
+
+def update_voice_reply(user_id: int, enabled: bool) -> None:
+    """设置是否开启 AI 人声回复（浏览器语音朗读 AI 回复）。"""
+    get_settings(user_id)  # 确保记录存在
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE user_settings SET voice_reply = ?, updated_at = ? WHERE user_id = ?",
+            (1 if enabled else 0, utc_now(), user_id),
+        )
 
 
 def update_settings(user_id: int, companion_name: str, companion_trait: str, reply_style: str) -> None:
