@@ -1,0 +1,14 @@
+[server]
+# 开启静态资源服务，static/music 下的音频可通过 /app/static/music/<文件名> 访问
+enableStaticServing = true
+maxUploadSize = 50
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+base = "dark"
+primaryColor = "#8b5cf6"
+backgroundColor = "#0f0c29"
+secondaryBackgroundColor = "#1b1642"
+textColor = "#ece9ff"
