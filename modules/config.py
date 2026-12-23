@@ -12,8 +12,11 @@ STORAGE_DIR = Path(os.environ.get("STORAGE_DIR") or BASE_DIR / "storage")
 DB_PATH = STORAGE_DIR / "app.db"
 # 音乐目录：位于 static/ 下，配合 .streamlit/config.toml 的 enableStaticServing
 MUSIC_DIR = Path(os.environ.get("MUSIC_DIR") or BASE_DIR / "static" / "music")
+# 内置歌曲目录（随仓库分发，均为开放授权的正版人声歌曲）
+BUILTIN_DIR = Path(os.environ.get("BUILTIN_DIR") or BASE_DIR / "static" / "builtin")
 # Streamlit 静态资源访问前缀（实际 URL 为 /app/static/music/<文件名>）
 STATIC_MUSIC_URL = "app/static/music"
+STATIC_BUILTIN_URL = "app/static/builtin"
 
 APP_TITLE = "WordMomo · AI 智能陪伴"
 LOGO_PATH = BASE_DIR / "resources" / "img.png"

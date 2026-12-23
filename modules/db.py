@@ -51,6 +51,8 @@ CREATE TABLE IF NOT EXISTS songs (
     lrc_filename TEXT,
     uploaded_by INTEGER,
     is_builtin INTEGER NOT NULL DEFAULT 0,
+    mood TEXT NOT NULL DEFAULT 'chill',
+    accent TEXT NOT NULL DEFAULT '#8b5cf6',
     play_count INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
@@ -104,9 +106,14 @@ def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
 
 
 def init_db() -> None:
-    """初始化数据库表结构（幂等）。"""
+    """初始化数据库表结构（幂等），并为旧库补齐新增列。"""
     with get_conn() as conn:
         conn.executescript(SCHEMA)
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(songs)")}
+        if "mood" not in cols:
+            conn.execute("ALTER TABLE songs ADD COLUMN mood TEXT NOT NULL DEFAULT 'chill'")
+        if "accent" not in cols:
+            conn.execute("ALTER TABLE songs ADD COLUMN accent TEXT NOT NULL DEFAULT '#8b5cf6'")
 
 
 # ---------------------------------------------------------------------------
@@ -297,16 +304,30 @@ def add_song(
     lrc_filename: str | None = None,
     uploaded_by: int | None = None,
     is_builtin: int = 0,
+    mood: str = "chill",
+    accent: str = "#8b5cf6",
 ) -> dict[str, Any]:
     with get_conn() as conn:
         conn.execute(
-            """INSERT INTO songs (title, artist, filename, lrc_filename, uploaded_by, is_builtin, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            (title, artist, filename, lrc_filename, uploaded_by, is_builtin, utc_now()),
+            """INSERT INTO songs
+                   (title, artist, filename, lrc_filename, uploaded_by, is_builtin, mood, accent, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (title, artist, filename, lrc_filename, uploaded_by, is_builtin, mood, accent, utc_now()),
         )
     song = get_song_by_filename(filename)
     assert song is not None
     return song
+
+
+def update_song_meta(song_id: int, **fields: Any) -> None:
+    """更新歌曲元数据（仅允许白名单字段）。"""
+    allowed = {"title", "artist", "lrc_filename", "mood", "accent", "is_builtin"}
+    updates = {k: v for k, v in fields.items() if k in allowed}
+    if not updates:
+        return
+    cols = ", ".join(f"{k} = ?" for k in updates)
+    with get_conn() as conn:
+        conn.execute(f"UPDATE songs SET {cols} WHERE id = ?", (*updates.values(), song_id))
 
 
 def update_song_lrc(song_id: int, lrc_filename: str | None) -> None:

@@ -1,127 +1,170 @@
-"""音乐模块：示例曲目生成、上传处理、LRC 歌词读取、播放器 HTML 构建。"""
+"""音乐模块：内置开放授权歌曲、上传处理、LRC 歌词读取、播放器 HTML 构建。
+
+内置歌曲说明：
+- 全部为真人 / AI 歌手演唱的正版歌曲，来自 Wikimedia Commons；
+- 授权均为 CC BY / CC BY-SA / CC0（允许免费使用与再分发，CC BY 系需署名）；
+- 署名信息展示在应用内「音乐版权与署名」面板和 README 中。
+"""
 from __future__ import annotations
 
-import array
 import json
-import math
 import re
-import wave
 from pathlib import Path
 from urllib.parse import quote
 
 from . import db
-from .config import MAX_AUDIO_MB, MAX_LRC_KB, MUSIC_DIR, STATIC_MUSIC_URL
+from .config import (
+    BUILTIN_DIR,
+    MAX_AUDIO_MB,
+    MAX_LRC_KB,
+    MUSIC_DIR,
+    STATIC_BUILTIN_URL,
+    STATIC_MUSIC_URL,
+)
 from .player_template import PLAYER_TEMPLATE
 
 AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".m4a", ".flac"}
 LYRIC_EXTS = {".lrc", ".txt"}
 
-DEMO_AUDIO = "starry_night.wav"
-DEMO_LRC = "starry_night.lrc"
-DEMO_TITLE = "星夜漫游"
-DEMO_ARTIST = "WordMomo Studio"
-DEMO_LYRICS = """[ti:星夜漫游]
-[ar:WordMomo Studio]
-[00:00.60]《星夜漫游》
-[00:03.00]晚风轻轻吹过窗台
-[00:06.50]星光落在你的发梢
-[00:10.00]疲惫了一天的心事
-[00:13.50]都交给夜色慢慢收藏
-[00:17.00]听 这段旋律在陪你
-[00:20.50]把烦恼都放飞到天际
-[00:24.00]明天的太阳依然会升起
-[00:27.50]而此刻 我就在你身旁
-[00:30.50]晚安 愿你梦里都是星光
-"""
+# 内置歌曲清单（文件位于 static/builtin/，随仓库一起发布）
+BUILTIN_TRACKS: list[dict] = [
+    {
+        "filename": "i_will_remember.mp3",
+        "title": "I Will Remember",
+        "artist": "Syntharia",
+        "mood": "night",
+        "accent": "#8b5cf6",
+        "license": "CC BY 3.0",
+        "license_url": "https://creativecommons.org/licenses/by/3.0/",
+        "source_url": "https://commons.wikimedia.org/wiki/File:Syntharia_-_I_Will_Remember_(song_about_Internet_%26_data_collection_%26_AI_realized_with_suno_AI).opus",
+    },
+    {
+        "filename": "am_i_just_a_mimic.mp3",
+        "title": "Am I Just A Mimic",
+        "artist": "Syntharia",
+        "mood": "focus",
+        "accent": "#3b82f6",
+        "license": "CC BY 3.0",
+        "license_url": "https://creativecommons.org/licenses/by/3.0/",
+        "source_url": "https://commons.wikimedia.org/wiki/File:Syntharia_-_Am_I_Just_A_Mimic_(made_with_Suno_AI).opus",
+    },
+    {
+        "filename": "scarborough_fair.mp3",
+        "title": "Scarborough Fair",
+        "artist": "Makemi",
+        "mood": "morning",
+        "accent": "#22d3ee",
+        "license": "CC BY-SA 3.0",
+        "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+        "source_url": "https://commons.wikimedia.org/wiki/File:Scarborough_Fair.ogg",
+    },
+    {
+        "filename": "ailsas_lullaby.mp3",
+        "title": "Ailsa's Lullaby (Vocal)",
+        "artist": "Axletree",
+        "mood": "sleep",
+        "accent": "#a78bfa",
+        "license": "CC BY 4.0",
+        "license_url": "https://creativecommons.org/licenses/by/4.0/",
+        "source_url": "https://commons.wikimedia.org/wiki/File:Axletree_-_02_-_Ailsas_Lullaby_Vocal_Version.ogg",
+    },
+    {
+        "filename": "my_god_is_science.mp3",
+        "title": "My God Is Science",
+        "artist": "Syntharia",
+        "mood": "healing",
+        "accent": "#ec4899",
+        "license": "CC BY 3.0",
+        "license_url": "https://creativecommons.org/licenses/by/3.0/",
+        "source_url": "https://commons.wikimedia.org/wiki/File:Syntharia_-_My_God_Is_Science_(realized_with_Suno_AI).opus",
+    },
+    {
+        "filename": "everybody_up.mp3",
+        "title": "Everybody Up",
+        "artist": "Sascha Ende",
+        "mood": "energy",
+        "accent": "#f59e0b",
+        "license": "CC BY 4.0",
+        "license_url": "https://creativecommons.org/licenses/by/4.0/",
+        "source_url": "https://commons.wikimedia.org/wiki/File:Everybody_Up_by_Sascha_Ende.mp3",
+    },
+    {
+        "filename": "monkeys_at_typewriters.mp3",
+        "title": "Monkeys At Typewriters",
+        "artist": "Sj",
+        "mood": "fun",
+        "accent": "#fb7185",
+        "license": "CC0 1.0",
+        "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "source_url": "https://commons.wikimedia.org/wiki/File:Monkeys_At_Typewriters.mp3",
+    },
+]
 
 
 # ---------------------------------------------------------------------------
-# 内置示例曲目（用标准库合成一段轻柔旋律，保证开箱即用）
+# 内置歌曲同步
 # ---------------------------------------------------------------------------
 
-def _write_demo_wav(path: Path, seconds: float = 32.0, sr: int = 22050) -> None:
-    """合成一段 C-G-Am-F 和弦进行的轻柔旋律 WAV。"""
-    chords = [
-        (261.63, 329.63, 392.00),  # C
-        (196.00, 246.94, 293.66),  # G
-        (220.00, 261.63, 329.63),  # Am
-        (174.61, 220.00, 261.63),  # F
-    ]
-    scale = [523.25, 587.33, 659.25, 783.99, 880.00]  # C D E G A
-    pattern = [0, 2, 4, 2, 1, 3, 4, 2]
-    bar = 4.0
-    n_bars = int(seconds / bar)
-    total = int(sr * seconds)
-    two_pi = 2 * math.pi
-    samples = array.array("h")
+def ensure_builtin_songs() -> None:
+    """确保内置歌曲的数据库记录存在且元数据最新（幂等），并清理旧版合成示例曲。"""
+    # 清理上一版的合成示例曲（starry_night.wav 纯音乐）
+    old = db.get_song_by_filename("starry_night.wav")
+    if old and old.get("is_builtin"):
+        db.delete_song(old["id"])
+        for leftover in ("starry_night.wav", "starry_night.lrc"):
+            p = MUSIC_DIR / leftover
+            if p.is_file():
+                p.unlink()
 
-    for idx in range(total):
-        t = idx / sr
-        bar_i = min(int(t / bar), n_bars - 1)
-        lt = t - bar_i * bar
-        chord = chords[bar_i % 4]
-        env = min(1.0, lt / 0.6, (bar - lt) / 0.6)
-
-        sample = 0.0
-        for freq in chord:
-            sample += 0.085 * math.sin(two_pi * freq * t)
-        sample += 0.16 * math.sin(two_pi * (chord[0] / 2.0) * t)
-
-        note_i = min(int(lt / 0.5), 7)
-        nlt = lt - note_i * 0.5
-        mf = scale[(pattern[(bar_i * 8 + note_i) % 8] + bar_i) % 5]
-        menv = math.exp(-5.0 * nlt) * min(1.0, nlt * 40.0)
-        sample += 0.14 * menv * math.sin(two_pi * mf * t + 0.3 * math.sin(two_pi * 5.0 * t))
-
-        sample *= env
-        if sample > 1.0:
-            sample = 1.0
-        elif sample < -1.0:
-            sample = -1.0
-        samples.append(int(sample * 32000))
-
-    with wave.open(str(path), "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(sr)
-        wf.writeframes(samples.tobytes())
-
-
-def ensure_builtin_song() -> None:
-    """确保示例歌曲（音频 + 歌词 + 数据库记录）存在。"""
-    MUSIC_DIR.mkdir(parents=True, exist_ok=True)
-    wav_path = MUSIC_DIR / DEMO_AUDIO
-    lrc_path = MUSIC_DIR / DEMO_LRC
-    if not wav_path.exists():
-        _write_demo_wav(wav_path)
-    if not lrc_path.exists():
-        lrc_path.write_text(DEMO_LYRICS, encoding="utf-8")
-    if not db.get_song_by_filename(DEMO_AUDIO):
-        db.add_song(
-            title=DEMO_TITLE,
-            artist=DEMO_ARTIST,
-            filename=DEMO_AUDIO,
-            lrc_filename=DEMO_LRC,
-            uploaded_by=None,
-            is_builtin=1,
-        )
+    for track in BUILTIN_TRACKS:
+        lrc_name = f"{Path(track['filename']).stem}.lrc"
+        has_lrc = (BUILTIN_DIR / lrc_name).is_file()
+        existing = db.get_song_by_filename(track["filename"])
+        if existing:
+            db.update_song_meta(
+                existing["id"],
+                title=track["title"],
+                artist=track["artist"],
+                mood=track["mood"],
+                accent=track["accent"],
+                lrc_filename=lrc_name if has_lrc else existing.get("lrc_filename"),
+                is_builtin=1,
+            )
+        else:
+            db.add_song(
+                title=track["title"],
+                artist=track["artist"],
+                filename=track["filename"],
+                lrc_filename=lrc_name if has_lrc else None,
+                uploaded_by=None,
+                is_builtin=1,
+                mood=track["mood"],
+                accent=track["accent"],
+            )
 
 
 # ---------------------------------------------------------------------------
 # 播放器辅助
 # ---------------------------------------------------------------------------
 
-def build_audio_url(filename: str) -> str:
+def build_audio_url(filename: str, is_builtin: bool = False) -> str:
     """生成音频在 Streamlit 静态服务下的相对地址。"""
-    return f"{STATIC_MUSIC_URL}/{quote(filename)}"
+    prefix = STATIC_BUILTIN_URL if is_builtin else STATIC_MUSIC_URL
+    return f"{prefix}/{quote(filename)}"
 
 
 def read_lrc(lrc_filename: str | None) -> str:
-    """读取歌词文件文本，自动兼容 utf-8 / gb18030 编码。"""
+    """读取歌词文件文本（先查内置目录，再查上传目录），兼容 utf-8 / gb18030。"""
     if not lrc_filename:
         return ""
-    path = MUSIC_DIR / Path(lrc_filename).name
-    if not path.is_file():
+    name = Path(lrc_filename).name
+    path = None
+    for base in (BUILTIN_DIR, MUSIC_DIR):
+        candidate = base / name
+        if candidate.is_file():
+            path = candidate
+            break
+    if path is None:
         return ""
     data = path.read_bytes()
     for enc in ("utf-8-sig", "utf-8", "gb18030"):
@@ -137,13 +180,51 @@ def has_timed_lyrics(text: str) -> bool:
     return bool(re.search(r"\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]", text or ""))
 
 
-def build_player_html(song: dict, lrc_text: str) -> str:
-    """构建内嵌播放器 HTML（标题、艺术家、音频地址、歌词通过 JSON 注入）。"""
+def build_player_html(
+    songs: list[dict],
+    fav_ids: set[int] | None = None,
+    start_id: int | str | None = None,
+    autoplay: bool = False,
+    nonce: int | str | None = None,
+    extra_tracks: list[dict] | None = None,
+) -> str:
+    """构建歌单播放器 HTML：整份曲库一次性注入，播放/切歌/歌词均在 iframe 内完成。
+
+    extra_tracks 为临时附加的在线曲目（如在线搜歌结果），字段需含 id/title/artist/url。
+    """
+    fav = fav_ids or set()
+    tracks = []
+    for s in songs:
+        tracks.append(
+            {
+                "id": s["id"],
+                "title": s["title"],
+                "artist": s["artist"],
+                "url": build_audio_url(s["filename"], bool(s.get("is_builtin"))),
+                "lrc": read_lrc(s.get("lrc_filename")),
+                "accent": s.get("accent") or "#8b5cf6",
+                "mood": s.get("mood") or "chill",
+                "fav": s["id"] in fav,
+            }
+        )
+    for ext in extra_tracks or []:
+        tracks.append(
+            {
+                "id": ext.get("id"),
+                "title": ext.get("title") or "在线歌曲",
+                "artist": ext.get("artist") or "在线来源",
+                "url": ext.get("url") or "",
+                "lrc": ext.get("lrc") or "",
+                "accent": ext.get("accent") or "#38bdf8",
+                "mood": ext.get("mood") or "online",
+                "fav": False,
+            }
+        )
     config = {
-        "title": song["title"],
-        "artist": song["artist"],
-        "url": build_audio_url(song["filename"]),
-        "lrc": lrc_text or "",
+        "tracks": tracks,
+        "start": start_id if start_id is not None else (tracks[0]["id"] if tracks else 0),
+        "autoplay": bool(autoplay),
+        "nonce": str(nonce) if nonce is not None else "",
     }
     payload = (
         json.dumps(config, ensure_ascii=False)
@@ -231,6 +312,7 @@ def save_uploads(files: list[tuple[str, bytes]], user_id: int, artist: str = "")
             filename=target.name,
             lrc_filename=lrc_name,
             uploaded_by=user_id,
+            mood="upload",
         )
         tip = f"已添加歌曲《{stem}》" + ("（含同步歌词）" if lrc_name else "（暂无歌词）")
         messages.append(("success", tip))
@@ -255,7 +337,9 @@ def save_uploads(files: list[tuple[str, bytes]], user_id: int, artist: str = "")
 
 
 def remove_song_files(song: dict) -> None:
-    """删除歌曲对应的磁盘文件（被其它歌曲引用的歌词文件保留）。"""
+    """删除用户上传歌曲对应的磁盘文件（内置歌曲不可删除，歌词被其它歌曲引用时保留）。"""
+    if song.get("is_builtin"):
+        return
     remaining = [s for s in db.list_songs() if s["id"] != song["id"]]
     used_audio = {s["filename"] for s in remaining}
     used_lrcs = {s["lrc_filename"] for s in remaining if s.get("lrc_filename")}
